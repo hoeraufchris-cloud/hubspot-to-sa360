@@ -36,7 +36,6 @@ PAID_SEARCH_PROPERTY = "hs_analytics_source"
 PAID_SEARCH_VALUE = "PAID_SEARCH"
 ADS_INFLUENCED_PROPERTY = "ads_influenced"
 ADS_INFLUENCED_VALUES = ["30 days", "60 days", "90 days"]
-FIRST_PAGE_PROPERTY = "hs_analytics_first_url"
 GCLID_PROPERTY = "hs_google_click_id"
 MQL_DATE_PROPERTY = "hs_v2_date_entered_marketingqualifiedlead"
 SQL_DATE_PROPERTY = "hs_v2_date_entered_salesqualifiedlead"
@@ -168,17 +167,16 @@ def paid_search_contact_filter_groups(date_property, start_ms, end_ms):
     ]
 
 
-def is_printfection(properties):
-    return "printfection" in str(properties.get(FIRST_PAGE_PROPERTY) or "").lower()
-
-
 def get_contact_events(date_property, label):
     _, _, start_ms, end_ms = reporting_window_ms()
 
+    # No first-page (Printfection) exclusion here: the gclid already decides
+    # which Google Ads account a conversion belongs to. Printfection's account
+    # is not linked to SA360, so its click IDs are rejected as "click not
+    # found", while a contact whose latest click is a Swag ad still uploads.
     properties = [
         "email",
         GCLID_PROPERTY,
-        FIRST_PAGE_PROPERTY,
         PAID_SEARCH_PROPERTY,
         ADS_INFLUENCED_PROPERTY,
         date_property,
@@ -191,20 +189,9 @@ def get_contact_events(date_property, label):
         label,
     )
 
-    unique_contacts = {row["id"]: row for row in rows}
-    eligible_contacts = []
-    excluded_printfection = 0
+    eligible_contacts = list({row["id"]: row for row in rows}.values())
 
-    for contact in unique_contacts.values():
-        if is_printfection(contact.get("properties", {})):
-            excluded_printfection += 1
-            continue
-        eligible_contacts.append(contact)
-
-    print(
-        f"{label} ELIGIBLE: {len(eligible_contacts)} "
-        f"| excluded Printfection: {excluded_printfection}"
-    )
+    print(f"{label} ELIGIBLE: {len(eligible_contacts)}")
 
     return eligible_contacts
 
@@ -264,7 +251,6 @@ def get_associated_contacts_for_deal(deal_id):
             [
                 "email",
                 GCLID_PROPERTY,
-                FIRST_PAGE_PROPERTY,
                 PAID_SEARCH_PROPERTY,
                 ADS_INFLUENCED_PROPERTY,
             ]
@@ -285,11 +271,7 @@ def contact_is_paid_search_eligible(contact):
     source_ok = properties.get(PAID_SEARCH_PROPERTY) == PAID_SEARCH_VALUE
     influenced_ok = properties.get(ADS_INFLUENCED_PROPERTY) in ADS_INFLUENCED_VALUES
 
-    return (
-        (source_ok or influenced_ok)
-        and not is_printfection(properties)
-        and bool(properties.get(GCLID_PROPERTY))
-    )
+    return (source_ok or influenced_ok) and bool(properties.get(GCLID_PROPERTY))
 
 
 def select_eligible_contact_for_deal(deal_id):
