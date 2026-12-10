@@ -37,6 +37,8 @@ PAID_SEARCH_VALUE = "PAID_SEARCH"
 ADS_INFLUENCED_PROPERTY = "ads_influenced"
 ADS_INFLUENCED_VALUES = ["30 days", "60 days", "90 days"]
 GCLID_PROPERTY = "hs_google_click_id"
+MSCLKID_PROPERTY = "msclkid"
+CLICK_ID_PROPERTIES = [GCLID_PROPERTY, MSCLKID_PROPERTY]
 MQL_DATE_PROPERTY = "hs_v2_date_entered_marketingqualifiedlead"
 SQL_DATE_PROPERTY = "hs_v2_date_entered_salesqualifiedlead"
 
@@ -138,32 +140,44 @@ def hubspot_search(object_type, filter_groups, properties, label):
     return results
 
 
+def get_click_id(properties):
+    # Google click ID takes precedence when a contact has both, which keeps
+    # existing Google behavior unchanged. Microsoft msclkid is the fallback.
+    for property_name in CLICK_ID_PROPERTIES:
+        value = properties.get(property_name)
+        if value:
+            return value
+    return None
+
+
 def paid_search_contact_filter_groups(date_property, start_ms, end_ms):
-    common_filters = [
+    date_filters = [
         {"propertyName": date_property, "operator": "GTE", "value": str(start_ms)},
         {"propertyName": date_property, "operator": "LTE", "value": str(end_ms)},
-        {"propertyName": GCLID_PROPERTY, "operator": "HAS_PROPERTY"},
+    ]
+    eligibility_filters = [
+        {
+            "propertyName": PAID_SEARCH_PROPERTY,
+            "operator": "EQ",
+            "value": PAID_SEARCH_VALUE,
+        },
+        {
+            "propertyName": ADS_INFLUENCED_PROPERTY,
+            "operator": "IN",
+            "values": ADS_INFLUENCED_VALUES,
+        },
     ]
 
+    # HubSpot ANDs filters inside a group and ORs the groups, so each
+    # eligibility rule is repeated once per click ID property.
     return [
         {
-            "filters": common_filters + [
-                {
-                    "propertyName": PAID_SEARCH_PROPERTY,
-                    "operator": "EQ",
-                    "value": PAID_SEARCH_VALUE,
-                }
-            ]
-        },
-        {
-            "filters": common_filters + [
-                {
-                    "propertyName": ADS_INFLUENCED_PROPERTY,
-                    "operator": "IN",
-                    "values": ADS_INFLUENCED_VALUES,
-                }
-            ]
-        },
+            "filters": date_filters
+            + [eligibility_filter]
+            + [{"propertyName": click_property, "operator": "HAS_PROPERTY"}]
+        }
+        for eligibility_filter in eligibility_filters
+        for click_property in CLICK_ID_PROPERTIES
     ]
 
 
@@ -176,7 +190,7 @@ def get_contact_events(date_property, label):
     # found", while a contact whose latest click is a Swag ad still uploads.
     properties = [
         "email",
-        GCLID_PROPERTY,
+        *CLICK_ID_PROPERTIES,
         PAID_SEARCH_PROPERTY,
         ADS_INFLUENCED_PROPERTY,
         date_property,
@@ -250,7 +264,7 @@ def get_associated_contacts_for_deal(deal_id):
         properties = ",".join(
             [
                 "email",
-                GCLID_PROPERTY,
+                *CLICK_ID_PROPERTIES,
                 PAID_SEARCH_PROPERTY,
                 ADS_INFLUENCED_PROPERTY,
             ]
@@ -271,7 +285,7 @@ def contact_is_paid_search_eligible(contact):
     source_ok = properties.get(PAID_SEARCH_PROPERTY) == PAID_SEARCH_VALUE
     influenced_ok = properties.get(ADS_INFLUENCED_PROPERTY) in ADS_INFLUENCED_VALUES
 
-    return (source_ok or influenced_ok) and bool(properties.get(GCLID_PROPERTY))
+    return (source_ok or influenced_ok) and bool(get_click_id(properties))
 
 
 def select_eligible_contact_for_deal(deal_id):
@@ -424,7 +438,7 @@ def process_mqls(service, contacts, upload_log):
 
         properties = contact.get("properties", {})
         conversion_time = parse_ms(properties.get(MQL_DATE_PROPERTY))
-        gclid = properties.get(GCLID_PROPERTY)
+        gclid = get_click_id(properties)
 
         if conversion_time is None or not gclid:
             counts["skipped"] += 1
@@ -474,7 +488,7 @@ def process_sql(service, contacts, upload_log):
             continue
 
         properties = contact.get("properties", {})
-        gclid = properties.get(GCLID_PROPERTY)
+        gclid = get_click_id(properties)
         conversion_time = parse_ms(properties.get(SQL_DATE_PROPERTY))
 
         if not gclid or conversion_time is None:
@@ -550,7 +564,7 @@ def process_closed_won(service, deals, upload_log):
         deal_properties = deal.get("properties", {})
         contact_properties = contact.get("properties", {})
         conversion_time = parse_ms(deal_properties.get("closedate"))
-        gclid = contact_properties.get(GCLID_PROPERTY)
+        gclid = get_click_id(contact_properties)
         revenue = float(
             deal_properties.get("hs_closed_amount")
             or deal_properties.get("amount")
